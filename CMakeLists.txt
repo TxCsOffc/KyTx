@@ -392,10 +392,51 @@ if(APPLE)
 		"-framework Metal"
 		"-framework Foundation"
 		"-framework QuartzCore"
+	)
+	# SPIRV-Cross (MSL backend, used by the diagnostic SPIR-V path in metalShader.mm). Homebrew's static
+	# libraries when they match the target (Homebrew on Apple Silicon builds arm64 only); otherwise the same
+	# release from source, such as for the x86_64 build in CI.
+	set(kyty_spirv_cross_libs
 		"/opt/homebrew/lib/libspirv-cross-msl.a"
 		"/opt/homebrew/lib/libspirv-cross-glsl.a"
 		"/opt/homebrew/lib/libspirv-cross-core.a"
 	)
+	set(kyty_spirv_cross_from_homebrew ON)
+	foreach(lib ${kyty_spirv_cross_libs})
+		if(NOT EXISTS "${lib}")
+			set(kyty_spirv_cross_from_homebrew OFF)
+		endif()
+	endforeach()
+	if(kyty_spirv_cross_from_homebrew AND CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+		set(kyty_spirv_cross_from_homebrew OFF)
+	endif()
+	if(kyty_spirv_cross_from_homebrew)
+		list(APPEND kyty_emulator_link_libraries ${kyty_spirv_cross_libs})
+	else()
+		include(FetchContent)
+		# The source goes in a folder named spirv_cross, so <spirv_cross/spirv_msl.hpp> resolves as with Homebrew.
+		set(kyty_spirv_cross_root "${CMAKE_BINARY_DIR}/spirv-cross-src")
+		FetchContent_Declare(spirv_cross
+			URL "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz"
+			SOURCE_DIR "${kyty_spirv_cross_root}/spirv_cross")
+		set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
+		set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
+		FetchContent_MakeAvailable(spirv_cross)
+		# KyTx builds with -fno-exceptions -fno-rtti; SPIRV-Cross reports errors by throwing, as Homebrew builds it.
+		foreach(t spirv-cross-core spirv-cross-glsl spirv-cross-msl)
+			target_compile_options(${t} PRIVATE -fexceptions -frtti)
+		endforeach()
+		list(APPEND kyty_emulator_link_libraries spirv-cross-msl spirv-cross-glsl spirv-cross-core)
+		include_directories(BEFORE "${kyty_spirv_cross_root}")
+	endif()
 endif()
 
 set(inc_headers
@@ -468,6 +509,7 @@ target_include_directories(scalar_provenance_tests PRIVATE ${inc_headers})
 add_executable(page_manager_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/PageManagerTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/pageManager.cpp"
+	"${KYTY_TESTS_DIR}/MetalBackendOff.cpp"
 )
 target_link_libraries(page_manager_tests common)
 target_include_directories(page_manager_tests PRIVATE ${inc_headers})
@@ -478,7 +520,10 @@ add_executable(archive_file_tests EXCLUDE_FROM_ALL
 target_link_libraries(archive_file_tests common ZArchive::zarchive)
 target_include_directories(archive_file_tests PRIVATE ${inc_headers})
 
-add_executable(avplayer_file_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AvPlayerFileTests.cpp")
+add_executable(avplayer_file_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/AvPlayerFileTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp" # Libs::PrintName stamps each call with Loader::Timer
+)
 target_link_libraries(avplayer_file_tests common FFmpeg::ffmpeg ZArchive::zarchive)
 target_include_directories(avplayer_file_tests PRIVATE ${inc_headers})
 
@@ -503,6 +548,7 @@ add_executable(memory_tracker_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/MemoryTrackerTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/pageManager.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/memoryTracker.cpp"
+	"${KYTY_TESTS_DIR}/MetalBackendOff.cpp"
 )
 target_link_libraries(memory_tracker_tests fmt::fmt common)
 target_include_directories(memory_tracker_tests PRIVATE ${inc_headers})
